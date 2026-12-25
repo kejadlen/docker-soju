@@ -10,7 +10,11 @@ docker run -d --name soju ghcr.io/kejadlen/soju:latest
 
 ## Creating Images for New Releases
 
-Using the Justfile:
+A scheduled workflow checks Codeberg once a day for the latest soju
+release. If GitHub has no matching release yet, it builds and
+publishes that version automatically.
+
+To build a version by hand, use the Justfile:
 
 ```bash
 just release 0.8.2

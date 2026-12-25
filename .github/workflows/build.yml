@@ -1,6 +1,8 @@
 name: build
 
 on:
+  schedule:
+    - cron: "23 14 * * *"
   workflow_dispatch:
     inputs:
       version:
@@ -8,8 +10,52 @@ on:
         required: true
         type: string
 
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # list existing GitHub releases.
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+
+    steps:
+      - name: Resolve soju version
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUTS_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [[ -n "$INPUTS_VERSION" ]]; then
+            echo "version=$INPUTS_VERSION" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          tag=$(curl -fsSL https://codeberg.org/api/v1/repos/emersion/soju/releases/latest | jq -er .tag_name)
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Codeberg returned an unexpected soju release tag: $tag"
+            exit 1
+          fi
+
+          # Capture before grepping so a gh failure fails the step instead of reading as "not released".
+          released=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName')
+          if grep -Fxq "$tag" <<<"$released"; then
+            echo "soju $tag is already released."
+            exit 0
+          fi
+
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: resolve
+    if: needs.resolve.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the GitHub release and its tag.
@@ -25,7 +71,7 @@ jobs:
         run: |
           make soju
         env:
-          SOJU_VERSION: ${{ github.event.inputs.version }}
+          SOJU_VERSION: ${{ needs.resolve.outputs.version }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -36,7 +82,7 @@ jobs:
         with:
           images: ghcr.io/kejadlen/soju
           tags: |
-            type=semver,pattern={{version}},value=v${{ github.event.inputs.version }}
+            type=semver,pattern={{version}},value=v${{ needs.resolve.outputs.version }}
 
       - name: Log in to the Container registry
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
@@ -58,7 +104,7 @@ jobs:
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          SOJU_VERSION: ${{ github.event.inputs.version }}
+          SOJU_VERSION: ${{ needs.resolve.outputs.version }}
         run: |
           gh release create "v$SOJU_VERSION" \
             --target "$GITHUB_SHA" \
